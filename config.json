@@ -5,7 +5,7 @@
   "mask_supersampling": 32,
   "internal_padding": 0.0,
   "full_bleed_scale": 1.02,
-  "glyph_scale": 0.72,
+  "glyph_scale": 1.02,
   "tile_inset": 0.035,
   "shadow_opacity": 0.22,
   "shadow_blur": 0.012,

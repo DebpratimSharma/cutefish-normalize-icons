@@ -111,7 +111,9 @@ Source lookup order is: configured custom artwork, the desktop entry's direct
 icon path where supported, Cutefish, hicolor, Breeze, then pixmaps. Symbolic-only
 artwork is excluded from app lookups; scalable artwork is preferred, and raster
 artwork uses the largest available variant. The Cutefish date-aware Calendar
-SVG is preserved so its live weekday and date remain visible.
+SVG is preserved so its live weekday and date remain visible. Standalone
+transparent marks are enlarged to the same maximum tile extent as full-surface
+icons, rather than being held at a smaller inset size.
 
 With `"background": "sampled"`, the renderer samples two colors from the icon,
 darkens them, and uses them in a vertical gradient. Whitish samples and bottom
