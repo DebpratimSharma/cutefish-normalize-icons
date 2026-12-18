@@ -5,7 +5,6 @@ squircle mask, sizing, soft shadow, and dark top-to-bottom color gradient. The
 generator prefers Cutefish-native artwork and supports explicit custom icon
 sources for apps that need different artwork.
 
-![Before and after icon normalization](docs/images/before-after.png)
 
 ![Launcher-style grid of normalized icons](docs/images/launcher-demo.png)
 
