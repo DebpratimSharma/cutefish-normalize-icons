@@ -337,6 +337,27 @@ class IconNormalizationTests(unittest.TestCase):
         self.assertAlmostEqual(
             56 / view_box[2], 1 - 2 * self.config.tile_inset, places=5
         )
+        namespace = {"svg": "http://www.w3.org/2000/svg"}
+        dated_group = dated_root.find("svg:g", namespace)
+        self.assertIsNotNone(dated_group)
+        clip_reference = dated_group.get("clip-path", "")
+        self.assertTrue(clip_reference.startswith("url(#"))
+        self.assertTrue(clip_reference.endswith(")"))
+        clip_id = clip_reference[len("url(#") : -1]
+        dated_clip = dated_root.find(
+            f".//svg:clipPath[@id='{clip_id}']/svg:path", namespace
+        )
+        self.assertIsNotNone(dated_clip)
+        self.assertEqual(
+            dated_clip.get("d"),
+            normalizer.superellipse_svg_path(
+                view_box[2],
+                view_box[2] * self.config.tile_inset,
+                self.config.superellipse_exponent,
+                view_box[0],
+                view_box[1],
+            ),
+        )
         self.assertEqual(
             dated_output.read_bytes(), (output / "calendar.svg").read_bytes()
         )

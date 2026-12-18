@@ -258,7 +258,9 @@ def dated_icon_for_source(source: Path) -> Path | None:
     return candidate.resolve() if candidate.is_file() else None
 
 
-def dated_icon_content(source: Path, tile_inset: float) -> bytes:
+def dated_icon_content(
+    source: Path, tile_inset: float, superellipse_exponent: float
+) -> bytes:
     content = source.read_bytes()
     root = ElementTree.fromstring(content)
     view_box = root.get("viewBox", "").replace(",", " ").split()
@@ -286,16 +288,58 @@ def dated_icon_content(source: Path, tile_inset: float) -> bytes:
         view_width,
         view_height,
     )
-    pattern = re.compile(rb'(\bviewBox\s*=\s*)(["\'])([^"\']*)(["\'])')
+    root.set("viewBox", " ".join(f"{part:.6g}" for part in adjusted_view_box))
 
-    def replace_view_box(match: re.Match[bytes]) -> bytes:
-        value = " ".join(f"{part:.6g}" for part in adjusted_view_box)
-        return match.group(1) + match.group(2) + value.encode() + match.group(4)
+    namespace = root.tag.partition("}")[0] + "}" if "}" in root.tag else ""
+    defs = next(
+        (element for element in root if element.tag == f"{namespace}defs"),
+        None,
+    )
+    if defs is None:
+        defs = ElementTree.Element(f"{namespace}defs")
+    else:
+        root.remove(defs)
+    root.insert(0, defs)
 
-    adjusted_content, replacements = pattern.subn(replace_view_box, content, count=1)
-    if replacements != 1:
-        raise ValueError(f"Cannot update dated icon viewBox: {source}")
-    return adjusted_content
+    existing_ids = {element.get("id") for element in root.iter()}
+    clip_id = "cutefish-normalized-tile"
+    suffix = 1
+    while clip_id in existing_ids:
+        clip_id = f"cutefish-normalized-tile-{suffix}"
+        suffix += 1
+
+    clip = ElementTree.SubElement(
+        defs,
+        f"{namespace}clipPath",
+        {"id": clip_id, "clipPathUnits": "userSpaceOnUse"},
+    )
+    clip_inset = view_width * tile_inset
+    ElementTree.SubElement(
+        clip,
+        f"{namespace}path",
+        {
+            "d": superellipse_svg_path(
+                view_width,
+                clip_inset,
+                superellipse_exponent,
+                adjusted_view_box[0],
+                adjusted_view_box[1],
+            )
+        },
+    )
+
+    group = ElementTree.Element(
+        f"{namespace}g", {"clip-path": f"url(#{clip_id})"}
+    )
+    for element in list(root):
+        if element is not defs:
+            root.remove(element)
+            group.append(element)
+    root.insert(1, group)
+
+    ElementTree.register_namespace("", "http://www.w3.org/2000/svg")
+    ElementTree.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    return ElementTree.tostring(root, encoding="utf-8")
 
 
 def resolve_icon(
@@ -626,18 +670,25 @@ def normalize_icon(source: Path, size: int, config: Config) -> Image.Image:
     return normalize_image(image, size, config)
 
 
-def superellipse_svg_path(size: int, inset: int, exponent: float) -> str:
+def superellipse_svg_path(
+    size: float,
+    inset: float,
+    exponent: float,
+    origin_x: float = 0,
+    origin_y: float = 0,
+) -> str:
     tile_size = size - 2 * inset
     radius = tile_size / 2
-    center = inset + radius
+    center_x = origin_x + inset + radius
+    center_y = origin_y + inset + radius
     power = 2 / max(2.0, exponent)
     points = []
     for step in range(2048):
         angle = 2 * math.pi * step / 2048
         cosine = math.cos(angle)
         sine = math.sin(angle)
-        x = center + radius * (1 if cosine >= 0 else -1) * abs(cosine) ** power
-        y = center + radius * (1 if sine >= 0 else -1) * abs(sine) ** power
+        x = center_x + radius * (1 if cosine >= 0 else -1) * abs(cosine) ** power
+        y = center_y + radius * (1 if sine >= 0 else -1) * abs(sine) ** power
         points.append(f"{x:.3f},{y:.3f}")
     return "M" + " L".join(points) + " Z"
 
@@ -737,7 +788,11 @@ def write_theme(config: Config, icons: dict[str, Path], force: bool = False) -> 
                 dated_names = {safe_name, dated_source.stem}
                 dated_dir = config.output_dir / "apps" / "scalable@dated"
                 dated_dir.mkdir(parents=True, exist_ok=True)
-                contents = dated_icon_content(dated_source, config.tile_inset)
+                contents = dated_icon_content(
+                    dated_source,
+                    config.tile_inset,
+                    config.superellipse_exponent,
+                )
                 for dated_name in dated_names:
                     dated_path = dated_dir / f"{dated_name}.svg"
                     if not dated_path.is_file() or dated_path.read_bytes() != contents:
