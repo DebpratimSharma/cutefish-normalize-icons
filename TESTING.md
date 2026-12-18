@@ -10,8 +10,8 @@ python3 -m unittest discover -s tests -v
 
 The suite covers source selection (including custom icon overrides), desktop
 icon-name overrides, gradient sampling and fallback colors, superellipse
-masking, consistent artwork extent across full tiles and standalone marks, SVG
-rendering, and preservation of the live-date Calendar SVG.
+masking with identical outer tile geometry, SVG rendering, and preservation of
+the live-date Calendar SVG.
 
 Generate and validate the installed theme with:
 

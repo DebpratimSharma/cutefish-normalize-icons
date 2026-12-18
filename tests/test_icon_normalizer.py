@@ -23,8 +23,8 @@ class IconNormalizationTests(unittest.TestCase):
             mask_supersampling=32,
             internal_padding=0.0,
             full_bleed_scale=1.02,
-            glyph_scale=1.02,
-            tile_inset=0.035,
+            glyph_scale=0.72,
+            tile_inset=0.0,
             shadow_opacity=0.22,
             shadow_blur=0.012,
             shadow_offset_y=0.01,
@@ -132,10 +132,9 @@ class IconNormalizationTests(unittest.TestCase):
         assert yellow is not None
         self.assertLessEqual(abs((yellow[0] + yellow[2]) / 2 - 64), 1)
         self.assertLessEqual(abs((yellow[1] + yellow[3]) / 2 - 64), 1)
-        self.assertGreater(yellow[2] - yellow[0], 40)
-        self.assertLess(yellow[2] - yellow[0], 50)
+        self.assertLess(yellow[2] - yellow[0], 40)
 
-    def test_standalone_artwork_uses_the_same_extent_as_a_full_tile(self) -> None:
+    def test_standalone_artwork_uses_the_same_outer_mask_as_a_full_tile(self) -> None:
         root = Path(self.temp_dir.name)
         full_tile_path = root / "full-tile.png"
         glyph_path = root / "glyph.png"
@@ -148,19 +147,16 @@ class IconNormalizationTests(unittest.TestCase):
         full_tile.save(full_tile_path)
         glyph.save(glyph_path)
 
-        full_tile_output = normalizer.normalize_icon(full_tile_path, 128, self.config)
-        glyph_output = normalizer.normalize_icon(glyph_path, 128, self.config)
-
-        def bright_artwork_bounds(image: Image.Image) -> tuple[int, int, int, int]:
-            mask = image.getchannel("B").point(lambda value: 255 if value > 180 else 0)
-            bounds = mask.getbbox()
-            assert bounds is not None
-            return bounds
-
-        self.assertEqual(
-            bright_artwork_bounds(glyph_output),
-            bright_artwork_bounds(full_tile_output),
+        _, _, full_mask, full_inset = normalizer.normalize_layers(
+            normalizer.load_image(full_tile_path, 128), 128, self.config
         )
+        _, _, glyph_mask, glyph_inset = normalizer.normalize_layers(
+            normalizer.load_image(glyph_path, 128), 128, self.config
+        )
+        self.assertEqual(full_inset, 0)
+        self.assertEqual(glyph_inset, 0)
+        self.assertEqual(full_mask.getbbox(), (0, 0, 128, 128))
+        self.assertEqual(full_mask.tobytes(), glyph_mask.tobytes())
 
     def test_squircle_mask_has_antialiased_edges_at_launcher_size(self) -> None:
         mask = normalizer.superellipse_mask(
@@ -244,8 +240,8 @@ class IconNormalizationTests(unittest.TestCase):
         config_path.write_text(
             '{"theme_name":"Test","output_resolution":128,'
             '"superellipse_exponent":4.5,"mask_supersampling":32,'
-            '"internal_padding":0,"full_bleed_scale":1.02,"glyph_scale":1.02,'
-            '"tile_inset":0.035,"shadow_opacity":0.22,"shadow_blur":0.012,'
+            '"internal_padding":0,"full_bleed_scale":1.02,"glyph_scale":0.72,'
+            '"tile_inset":0,"shadow_opacity":0.22,"shadow_blur":0.012,'
             '"shadow_offset_y":0.01,"background":"sampled","png_quality":95,'
             '"launchpad_size":64,"fixed_sizes":[16,22,32,48,64,96,128,256],'
             '"output_dir":"~/icons/Test","base_theme":"Cutefish",'
