@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_VALUES="$(python3 - "$SCRIPT_DIR/config.json" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(config["theme_name"])
+print(Path(os.path.expandvars(os.path.expanduser(config["output_dir"]))).resolve())
+PY
+)"
+mapfile -t CONFIG_VALUES <<< "$CONFIG_VALUES"
+THEME_NAME="${CONFIG_VALUES[0]}"
+THEME_DIR="${CONFIG_VALUES[1]}"
+STATE_DIR="$HOME/.local/share/cutefish-icons-mask"
+STATE_FILE="$STATE_DIR/previous-icon-theme"
+APPLICATIONS_DIR="$HOME/.local/share/applications"
+
+previous="Cutefish"
+if [[ -f "$STATE_FILE" ]]; then
+    previous="$(head -n 1 "$STATE_FILE")"
+    rm -f "$STATE_FILE"
+fi
+
+gsettings set org.gnome.desktop.interface icon-theme "$previous" 2>/dev/null || true
+if [[ -d "$STATE_DIR/desktop-backups" ]]; then
+    mkdir -p "$APPLICATIONS_DIR"
+    for backup in "$STATE_DIR"/desktop-backups/*.desktop; do
+        [[ -f "$backup" ]] || continue
+        cp -p "$backup" "$APPLICATIONS_DIR/$(basename "$backup")"
+    done
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$APPLICATIONS_DIR"
+    fi
+fi
+rm -rf -- "$THEME_DIR"
+rm -rf -- "$STATE_DIR"
+gtk4-update-icon-cache -f "$HOME/.local/share/icons/Cutefish" 2>/dev/null || true
+echo "Restored icon theme: $previous (removed $THEME_NAME)"

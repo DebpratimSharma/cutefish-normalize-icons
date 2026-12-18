@@ -1,0 +1,140 @@
+# Cutefish Squircle App Icons
+
+Generate a user-local application icon theme that gives app icons a consistent
+squircle mask, sizing, soft shadow, and dark top-to-bottom color gradient. The
+generator prefers Cutefish-native artwork and supports explicit custom icon
+sources for apps that need different artwork.
+
+![Before and after icon normalization](docs/images/before-after.png)
+
+![Launcher-style grid of normalized icons](docs/images/launcher-demo.png)
+
+## Requirements
+
+- Linux with the Cutefish icon theme installed
+- Python 3.10 or newer
+- Pillow, `rsvg-convert`, `gtk4-update-icon-cache`, and `gsettings`
+- User-local application `.desktop` entries for apps to be discovered
+
+On Debian/Ubuntu, install the runtime tools with:
+
+```bash
+sudo apt install python3 python3-pil librsvg2-bin libgtk-4-bin libglib2.0-bin
+```
+
+## Install
+
+Clone the repository and generate a preview:
+
+```bash
+git clone https://github.com/DebpratimSharma/cutefish-normalize-icons.git
+cd cutefish-normalize-icons
+./preview.sh
+```
+
+The comparison image is written to
+`~/.local/share/icons/Cutefish-Squircle-preview/comparison.png`. To install and
+activate the generated theme for your user:
+
+```bash
+./install.sh
+```
+
+Preview without installing:
+
+```bash
+./install.sh --preview
+```
+
+After adding apps or changing icon sources:
+
+```bash
+./update.sh
+```
+
+To restore the previous theme and any configured user-local desktop entries:
+
+```bash
+./uninstall.sh
+```
+
+By default, the generated theme is written to
+`~/.local/share/icons/Cutefish-Squircle`; change `output_dir` in `config.json`
+to select another location. System icon files and system-wide desktop entries
+are not changed. The installer can update explicitly configured `.desktop`
+files only in `~/.local/share/applications`, backs up their originals, and
+restores them on uninstall.
+
+## Custom icon sources
+
+The bundled KDE Connect artwork is selected by the `kdeconnect` entry in
+`config.json`. Its GPL-3.0 license and attribution are in
+[`icons/custom/`](icons/custom/README.md). To provide artwork for another app,
+copy an icon you are permitted to use into `icons/custom/` and map its icon ID
+to the relative file path:
+
+```json
+"custom_icons": {
+  "kdeconnect": "icons/custom/kde-connect.svg",
+  "antigravity": "icons/custom/antigravity.png"
+}
+```
+
+The icon ID is normally the `Icon=` value in the app's desktop entry. If that
+entry points directly to an absolute file path and must be changed to a themed
+icon ID, configure the user-local desktop entry as well:
+
+```json
+"desktop_icon_overrides": {
+  "antigravity.desktop": "antigravity",
+  "my-editor.desktop": "my-editor"
+}
+```
+
+Only entries under `~/.local/share/applications` are patched. Their original
+files are backed up under
+`~/.local/share/cutefish-icons-mask/desktop-backups/`; uninstall restores them.
+Remove an override if you do not want that desktop entry changed. Custom icon
+paths are resolved relative to `config.json`. A missing configured asset is
+reported and the normal source lookup is attempted instead.
+
+Personal artwork under `icons/custom/local/` and `icons/custom/antigravity.*`
+is ignored by Git. The Antigravity icon is proprietary and is deliberately not
+included in this public project; obtain your own copy through the app and do
+not redistribute it. The default configuration includes the ignored path
+`icons/custom/antigravity.png` as an example; if it is absent, a warning is
+logged and normal icon lookup continues.
+
+## Source selection and rendering
+
+Source lookup order is: configured custom artwork, the desktop entry's direct
+icon path where supported, Cutefish, hicolor, Breeze, then pixmaps. Symbolic-only
+artwork is excluded from app lookups; scalable artwork is preferred, and raster
+artwork uses the largest available variant. The Cutefish date-aware Calendar
+SVG is preserved so its live weekday and date remain visible.
+
+With `"background": "sampled"`, the renderer samples two colors from the icon,
+darkens them, and uses them in a vertical gradient. Whitish samples and bottom
+colors too close to the top use the `#161806` fallback. Configuration options
+for sizing, shadows, output directories, and fixed icon sizes are documented
+inline in [`config.json`](config.json).
+
+## Verify
+
+Run the focused unit tests and validate the generated theme:
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 icon_normalizer.py --config config.json --validate
+```
+
+See [`TESTING.md`](TESTING.md) for what the automated checks cover.
+
+## License
+
+The project code is MIT-licensed; see [`LICENSE`](LICENSE). Icon artwork can
+have separate licenses. The bundled KDE Connect source icon is GPL-3.0
+licensed; its license and attribution are in [`icons/custom/`](icons/custom/README.md).
+The demo images use Cutefish GPL-3.0 artwork, whose license is included in
+[`docs/images/COPYING-Cutefish`](docs/images/COPYING-Cutefish). The Antigravity
+icon is not redistributed here.

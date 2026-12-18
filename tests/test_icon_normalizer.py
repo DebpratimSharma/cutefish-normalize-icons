@@ -1,0 +1,330 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import icon_normalizer as normalizer
+
+
+class IconNormalizationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.config = normalizer.Config(
+            theme_name="Test",
+            output_resolution=128,
+            superellipse_exponent=4.5,
+            mask_supersampling=32,
+            internal_padding=0.0,
+            full_bleed_scale=1.02,
+            glyph_scale=0.72,
+            tile_inset=0.035,
+            shadow_opacity=0.22,
+            shadow_blur=0.012,
+            shadow_offset_y=0.01,
+            background="sampled",
+            png_quality=95,
+            launchpad_size=64,
+            fixed_sizes=(16, 22, 32, 48, 64, 96, 128, 256),
+            output_dir=root / "icons",
+            base_theme="Cutefish",
+            preview_dir=root / "preview",
+            preview_limit=40,
+            custom_icons={},
+            desktop_icon_overrides={},
+        )
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_sampled_background_is_a_dark_vertical_gradient_from_icon_colors(self) -> None:
+        source = Path(self.temp_dir.name) / "tile.png"
+        image = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        ImageDraw.Draw(image).rounded_rectangle(
+            (8, 8, 120, 120), radius=24, fill=(40, 100, 200, 255)
+        )
+        ImageDraw.Draw(image).rectangle((24, 24, 104, 104), fill=(20, 200, 100, 255))
+        image.save(source)
+
+        self.assertTrue(normalizer.has_full_surface(image))
+        top_color, bottom_color = normalizer.sampled_icon_colors(image)
+        self.assertNotEqual(top_color, bottom_color)
+        self.assertEqual(top_color, (20, 200, 100))
+        self.assertEqual(bottom_color, (40, 100, 200))
+        self.assertEqual(normalizer.darken_color(top_color), (10, 104, 52))
+        self.assertEqual(normalizer.darken_color(bottom_color), (21, 52, 104))
+
+        tile, _, _, _ = normalizer.normalize_layers(image, 128, self.config)
+        self.assertEqual(tile.getpixel((0, 0))[:3], (10, 104, 52))
+        self.assertEqual(tile.getpixel((0, tile.height - 1))[:3], (21, 52, 104))
+        gradient = normalizer.background_layer(image, tile.width, self.config.background)
+        middle = gradient.getpixel((0, gradient.height // 2))[:3]
+        self.assertEqual(middle, (16, 78, 78))
+
+        normalized = normalizer.normalize_icon(source, 128, self.config)
+        self.assertEqual(normalized.getpixel((0, 0))[3], 0)
+        self.assertGreater(normalized.getpixel((64, 2))[3], 0)
+        self.assertEqual(normalized.getpixel((64, 64)), (20, 200, 100, 255))
+
+    def test_whitish_gradient_stops_use_configured_dark_color(self) -> None:
+        image = Image.new("RGBA", (128, 128), (250, 250, 250, 255))
+        ImageDraw.Draw(image).rectangle((32, 32, 96, 96), fill=(255, 220, 220, 255))
+
+        self.assertTrue(normalizer.is_whitish_color((250, 250, 250)))
+        self.assertTrue(normalizer.is_whitish_color((255, 214, 201)))
+        self.assertFalse(normalizer.is_whitish_color((40, 100, 200)))
+        self.assertEqual(normalizer.gradient_color((250, 250, 250)), (22, 24, 6))
+        self.assertEqual(normalizer.gradient_color((255, 214, 201)), (22, 24, 6))
+        self.assertEqual(normalizer.gradient_color((40, 100, 200)), (40, 100, 200))
+
+        colors = normalizer.sampled_icon_colors(image)
+        gradient = normalizer.background_layer(image, 64, "sampled")
+        endpoints = (gradient.getpixel((32, 0))[:3], gradient.getpixel((32, 63))[:3])
+        self.assertEqual(
+            endpoints,
+            tuple(normalizer.darken_color(normalizer.gradient_color(color)) for color in colors),
+        )
+        self.assertEqual(endpoints, ((11, 12, 3), (11, 12, 3)))
+
+    def test_nearby_bottom_gradient_color_uses_fallback(self) -> None:
+        image = Image.new("RGBA", (128, 128), (200, 70, 30, 255))
+        ImageDraw.Draw(image).rectangle((32, 32, 96, 96), fill=(220, 80, 40, 255))
+
+        sampled = normalizer.sampled_icon_colors(image)
+        self.assertLess(
+            sum((a - b) ** 2 for a, b in zip(*sampled)),
+            normalizer.NEAR_COLOR_DISTANCE**2,
+        )
+        top, bottom = normalizer.sampled_gradient_stops(image)
+        self.assertEqual(top, normalizer.darken_color(sampled[0]))
+        self.assertEqual(
+            bottom,
+            normalizer.darken_color(normalizer.GRADIENT_FALLBACK_COLOR),
+        )
+
+        gradient = normalizer.background_layer(image, 64, "sampled")
+        self.assertEqual(gradient.getpixel((32, 0))[:3], top)
+        self.assertEqual(gradient.getpixel((32, 63))[:3], bottom)
+
+    def test_glyph_is_fitted_and_centered(self) -> None:
+        source = Path(self.temp_dir.name) / "glyph.png"
+        image = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.polygon(
+            [(64, 8), (120, 64), (64, 120), (8, 64)],
+            fill=(40, 100, 200, 255),
+        )
+        draw.ellipse((44, 44, 84, 84), fill=(255, 220, 0, 255))
+        image.save(source)
+
+        self.assertFalse(normalizer.has_full_surface(image))
+        normalized = normalizer.normalize_icon(source, 128, self.config)
+        yellow = normalized.convert("RGB").point(
+            lambda value: 255 if value > 240 else 0
+        ).getbbox()
+        self.assertIsNotNone(yellow)
+        assert yellow is not None
+        self.assertLessEqual(abs((yellow[0] + yellow[2]) / 2 - 64), 1)
+        self.assertLessEqual(abs((yellow[1] + yellow[3]) / 2 - 64), 1)
+        self.assertLess(yellow[2] - yellow[0], 40)
+
+    def test_squircle_mask_has_antialiased_edges_at_launcher_size(self) -> None:
+        mask = normalizer.superellipse_mask(
+            64, self.config.superellipse_exponent, self.config.mask_supersampling
+        )
+        partial_pixels = sum(0 < alpha < 255 for alpha in mask.getdata())
+        self.assertGreaterEqual(partial_pixels, 300)
+
+    def test_scalable_svg_uses_a_vector_clip_for_smooth_edges(self) -> None:
+        source = Path(self.temp_dir.name) / "tile.png"
+        image = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        ImageDraw.Draw(image).rounded_rectangle(
+            (8, 8, 120, 120), radius=24, fill=(40, 100, 200, 255)
+        )
+        image.save(source)
+
+        normalizer.write_theme(self.config, {"tile": source}, force=True)
+        svg = self.config.output_dir / "apps/scalable/tile.svg"
+        svg_content = svg.read_text(encoding="utf-8")
+        self.assertIn("<clipPath", svg_content)
+        self.assertGreaterEqual(svg_content.count(" L"), 2000)
+
+        rendered_path = Path(self.temp_dir.name) / "rendered.svg.png"
+        subprocess.run(
+            ["rsvg-convert", "-w", "64", "-h", "64", "-o", str(rendered_path), str(svg)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        with Image.open(rendered_path) as rendered:
+            alpha = rendered.convert("RGBA").getchannel("A")
+            partial_pixels = sum(0 < value < 255 for value in alpha.getdata())
+            self.assertEqual(alpha.getpixel((0, 0)), 0)
+            self.assertGreater(partial_pixels, 200)
+
+    def test_kdeconnect_uses_the_same_fit_mask_and_shadow_as_other_tiles(self) -> None:
+        source = Path(self.temp_dir.name) / "preferences-kde-connect.png"
+        image = Image.new("RGBA", (128, 128), (90, 130, 220, 255))
+        image.save(source)
+
+        normalized = normalizer.normalize_icon(source, 128, self.config)
+        self.assertEqual(normalized.getpixel((0, 0))[3], 0)
+        self.assertGreater(normalized.getpixel((64, 2))[3], 0)
+        self.assertEqual(normalized.getpixel((64, 64))[:3], (90, 130, 220))
+
+    def test_theme_lookup_ignores_symbolic_app_icon_when_full_icon_exists(self) -> None:
+        theme = Path(self.temp_dir.name) / "hicolor"
+        app_icon = theme / "scalable/apps/org.gnome.seahorse.Application.svg"
+        symbolic_icon = theme / "symbolic/apps/org.gnome.seahorse.Application.svg"
+        app_icon.parent.mkdir(parents=True)
+        symbolic_icon.parent.mkdir(parents=True)
+        app_icon.write_text("<svg/>", encoding="utf-8")
+        symbolic_icon.write_text("<svg/>", encoding="utf-8")
+
+        with patch.object(normalizer, "icon_data_dirs", return_value=[Path(self.temp_dir.name)]):
+            selected = normalizer.resolve_icon("org.gnome.seahorse.Application")
+
+        self.assertEqual(selected, app_icon.resolve())
+
+    def test_theme_lookup_uses_largest_raster_variant(self) -> None:
+        theme = Path(self.temp_dir.name) / "hicolor"
+        paths = [
+            theme / "16x16/apps/brave-browser.png",
+            theme / "256x256/apps/brave-browser.png",
+        ]
+        for size, path in zip((16, 256), paths):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGBA", (size, size), (255, 80, 0, 255)).save(path)
+
+        with patch.object(normalizer, "icon_data_dirs", return_value=[Path(self.temp_dir.name)]):
+            selected = normalizer.resolve_icon("brave-browser")
+
+        self.assertEqual(selected, paths[-1].resolve())
+
+    def test_custom_icon_override_precedes_theme_lookup_and_resolves_relative_to_config(self) -> None:
+        root = Path(self.temp_dir.name)
+        custom_icon = root / "icons/custom/custom-app.png"
+        custom_icon.parent.mkdir(parents=True)
+        Image.new("RGBA", (32, 32), (0, 100, 200, 255)).save(custom_icon)
+        config_path = root / "config.json"
+        config_path.write_text(
+            '{"theme_name":"Test","output_resolution":128,'
+            '"superellipse_exponent":4.5,"mask_supersampling":32,'
+            '"internal_padding":0,"full_bleed_scale":1.02,"glyph_scale":0.72,'
+            '"tile_inset":0.035,"shadow_opacity":0.22,"shadow_blur":0.012,'
+            '"shadow_offset_y":0.01,"background":"sampled","png_quality":95,'
+            '"launchpad_size":64,"fixed_sizes":[16,22,32,48,64,96,128,256],'
+            '"output_dir":"~/icons/Test","base_theme":"Cutefish",'
+            '"preview_dir":"~/icons/Test-preview","preview_limit":40,'
+            '"custom_icons":{"custom-app":"icons/custom/custom-app.png"}}',
+            encoding="utf-8",
+        )
+
+        config = normalizer.Config.load(config_path)
+        self.assertEqual(config.custom_icons["custom-app"], custom_icon.resolve())
+        self.assertEqual(
+            normalizer.resolve_icon("custom-app", config.custom_icons),
+            custom_icon.resolve(),
+        )
+
+    def test_kdeconnect_custom_icon_alias_is_used(self) -> None:
+        custom_icon = Path(self.temp_dir.name) / "kde-connect.svg"
+        custom_icon.write_text("<svg/>", encoding="utf-8")
+        selected = normalizer.resolve_icon(
+            "org.kde.kdeconnect-app", {"kdeconnect": custom_icon}
+        )
+        self.assertEqual(selected, custom_icon.resolve())
+
+    def test_desktop_icon_override_selects_custom_source_and_theme_name(self) -> None:
+        root = Path(self.temp_dir.name)
+        desktop_dir = root / "applications"
+        desktop_dir.mkdir()
+        custom_icon = root / "icons/custom/editor.svg"
+        custom_icon.parent.mkdir(parents=True)
+        custom_icon.write_text("<svg/>", encoding="utf-8")
+        (desktop_dir / "my-editor.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Editor\nIcon=/missing/editor.png\n",
+            encoding="utf-8",
+        )
+
+        with patch.object(normalizer, "desktop_dirs", return_value=[desktop_dir]):
+            icons = normalizer.discover_desktop_icons(
+                {"custom-editor": custom_icon},
+                {"my-editor.desktop": "custom-editor"},
+            )
+
+        self.assertEqual(icons["custom-editor"], custom_icon.resolve())
+        self.assertEqual(icons["my-editor"], custom_icon.resolve())
+
+    def test_theme_generation_preserves_dated_calendar_svg_slots(self) -> None:
+        root = Path(self.temp_dir.name)
+        icon_root = root / "icons/Cutefish"
+        apps_dir = icon_root / "apps"
+        desktop_dir = root / "applications"
+        regular_icon = apps_dir / "scalable/calendar.svg"
+        dated_icon = apps_dir / "scalable@dated/calendar.svg"
+        regular_icon.parent.mkdir(parents=True)
+        dated_icon.parent.mkdir(parents=True)
+        desktop_dir.mkdir()
+        (desktop_dir / "cutefish-calendar.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Calendar\nIcon=office-calendar\n",
+            encoding="utf-8",
+        )
+        regular_icon.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+            '<rect x="4" y="4" width="56" height="56" rx="14" fill="#ffffff"/>'
+            "</svg>",
+            encoding="utf-8",
+        )
+        dated_contents = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" '
+            'viewBox="0 0 64 64">'
+            '<rect id="weekday" x="12" y="14" width="40" height="8"/>'
+            '<rect id="day" x="10" y="31" width="44" height="19"/>'
+            '<rect id="day-alone" x="8" y="19" width="48" height="26"/>'
+            "</svg>"
+        )
+        dated_icon.write_text(dated_contents, encoding="utf-8")
+
+        with (
+            patch.object(normalizer, "desktop_dirs", return_value=[desktop_dir]),
+            patch.object(normalizer, "icon_data_dirs", return_value=[root / "icons"]),
+        ):
+            icons = normalizer.discover_desktop_icons()
+        self.assertIn("calendar", icons)
+
+        normalizer.write_theme(self.config, icons, force=True)
+
+        output = self.config.output_dir / "apps/scalable@dated"
+        dated_output = output / "office-calendar.svg"
+        dated_root = ElementTree.parse(dated_output).getroot()
+        self.assertEqual(
+            {element.get("id") for element in dated_root.iter()}
+            & {"weekday", "day", "day-alone"},
+            {"weekday", "day", "day-alone"},
+        )
+        view_box = tuple(float(value) for value in dated_root.get("viewBox", "").split())
+        self.assertAlmostEqual(
+            56 / view_box[2], 1 - 2 * self.config.tile_inset, places=5
+        )
+        self.assertEqual(
+            dated_output.read_bytes(), (output / "calendar.svg").read_bytes()
+        )
+        self.assertTrue(
+            (self.config.output_dir / "apps/scalable/calendar.svg").is_file()
+        )
+        self.assertFalse(
+            (self.config.output_dir / "apps/128/calendar.png").exists()
+        )
+        theme_index = (self.config.output_dir / "index.theme").read_text(encoding="utf-8")
+        self.assertNotIn("apps/scalable@dated", theme_index)
+
+
+if __name__ == "__main__":
+    unittest.main()

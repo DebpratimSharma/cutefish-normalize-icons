@@ -1,0 +1,28 @@
+{
+  "theme_name": "Cutefish-Squircle",
+  "output_resolution": 512,
+  "superellipse_exponent": 4.5,
+  "mask_supersampling": 32,
+  "internal_padding": 0.0,
+  "full_bleed_scale": 1.02,
+  "glyph_scale": 0.72,
+  "tile_inset": 0.035,
+  "shadow_opacity": 0.22,
+  "shadow_blur": 0.012,
+  "shadow_offset_y": 0.01,
+  "background": "sampled",
+  "png_quality": 95,
+  "launchpad_size": 64,
+  "fixed_sizes": [16, 22, 32, 48, 64, 96, 128, 256],
+  "output_dir": "~/.local/share/icons/Cutefish-Squircle",
+  "base_theme": "Cutefish",
+  "preview_dir": "~/.local/share/icons/Cutefish-Squircle-preview",
+  "preview_limit": 40,
+  "custom_icons": {
+    "kdeconnect": "icons/custom/kde-connect.svg",
+    "antigravity": "icons/custom/antigravity.png"
+  },
+  "desktop_icon_overrides": {
+    "antigravity.desktop": "antigravity"
+  }
+}

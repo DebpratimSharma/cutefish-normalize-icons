@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.coverage
+.pytest_cache/
+
+# Personal artwork is not redistributed with the project.
+icons/custom/local/
+icons/custom/antigravity.*
+config.local.json
