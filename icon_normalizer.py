@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -135,6 +136,88 @@ def desktop_dirs() -> list[Path]:
     return list(dict.fromkeys(p for p in dirs if p.exists()))
 
 
+def discover_macos_app_icons(applications_dir: Path) -> dict[str, Path]:
+    icons: dict[str, Path] = {}
+    if not applications_dir.is_dir():
+        return icons
+
+    for app_bundle in sorted(applications_dir.glob("*.app")):
+        info_path = app_bundle / "Contents" / "Info.plist"
+        try:
+            with info_path.open("rb") as stream:
+                metadata = plistlib.load(stream)
+        except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+            LOG.warning("Cannot read macOS app metadata %s: %s", info_path, exc)
+            continue
+        if not isinstance(metadata, dict):
+            LOG.warning("Invalid macOS app metadata in %s", info_path)
+            continue
+
+        bundle_id = metadata.get("CFBundleIdentifier")
+        icon_name = metadata.get("CFBundleIconFile") or metadata.get(
+            "CFBundleIconName"
+        )
+        if not isinstance(bundle_id, str) or not bundle_id.strip():
+            LOG.warning("Missing CFBundleIdentifier in %s", info_path)
+            continue
+        if not isinstance(icon_name, str) or not icon_name.strip():
+            LOG.warning("Missing CFBundleIconFile/CFBundleIconName in %s", info_path)
+            continue
+
+        icon_filename = Path(icon_name)
+        if icon_filename.is_absolute() or ".." in icon_filename.parts:
+            LOG.warning("Invalid macOS app icon path in %s: %s", info_path, icon_name)
+            continue
+
+        resources = app_bundle / "Contents" / "Resources"
+        candidates = (
+            (resources / icon_filename,)
+            if icon_filename.suffix
+            else (resources / f"{icon_name}.icns", resources / icon_filename)
+        )
+        icon_path = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if icon_path is None:
+            LOG.warning("Cannot find macOS app icon for %s in %s", bundle_id, resources)
+            continue
+        icons[bundle_id.strip()] = icon_path.resolve()
+
+    return icons
+
+
+def original_macos_icon_path(icon_path: Path) -> Path:
+    manifest_path = (
+        expand("~/.local/share")
+        / "cutefish-icons-mask"
+        / "app-icons"
+        / "manifest.json"
+    )
+    if not manifest_path.is_file():
+        return icon_path
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        LOG.warning("Cannot read app icon backup manifest %s: %s", manifest_path, exc)
+        return icon_path
+
+    records = manifest.get("icons") if isinstance(manifest, dict) else None
+    record = records.get(str(icon_path)) if isinstance(records, dict) else None
+    if not isinstance(record, dict):
+        return icon_path
+    backup_path = Path(str(record.get("backup", "")))
+    try:
+        valid_backup = (
+            backup_path.is_file()
+            and not backup_path.is_symlink()
+            and file_hash(icon_path) == record.get("patched_hash")
+            and file_hash(backup_path) == record.get("original_hash")
+        )
+    except OSError:
+        valid_backup = False
+    if not valid_backup:
+        return icon_path
+    return backup_path
+
+
 def icon_data_dirs() -> list[Path]:
     dirs: list[Path] = []
     data_home = expand(os.environ.get("XDG_DATA_HOME", "~/.local/share"))
@@ -208,6 +291,21 @@ def discover_desktop_icons(
                         icons.setdefault(resolved.stem, resolved)
             except (configparser.Error, KeyError, OSError) as exc:
                 LOG.warning("Cannot read %s: %s", path, exc)
+    for icon_name, source in custom_icons.items():
+        if source.is_file():
+            icons.setdefault(icon_name, source.resolve())
+        else:
+            LOG.warning(
+                "Configured custom icon for %s does not exist: %s",
+                icon_name,
+                source,
+            )
+    icons.update(
+        {
+            icon_name: original_macos_icon_path(source)
+            for icon_name, source in discover_macos_app_icons(Path("/Applications")).items()
+        }
+    )
     return icons
 
 
@@ -217,7 +315,7 @@ def theme_icon_quality(path: Path) -> tuple[int, int]:
     try:
         with Image.open(path) as image:
             return (0, max(image.size))
-    except OSError:
+    except (OSError, ValueError):
         return (-1, 0)
 
 
@@ -234,7 +332,21 @@ def find_theme_icon(
     }
     if not matches:
         return None
-    return max(sorted(matches), key=theme_icon_quality).resolve()
+    ranked_matches = [
+        (theme_icon_quality(match), match)
+        for match in sorted(matches)
+    ]
+    valid_matches = [
+        (quality, match)
+        for quality, match in ranked_matches
+        if quality[0] >= 0
+    ]
+    if not valid_matches:
+        for quality, match in ranked_matches:
+            if quality[0] < 0:
+                LOG.warning("Cannot inspect theme icon %s", match)
+        return None
+    return max(valid_matches, key=lambda item: item[0])[1].resolve()
 
 
 def find_custom_icon(
@@ -807,6 +919,8 @@ def write_theme(config: Config, icons: dict[str, Path], force: bool = False) -> 
             key = name
             old = old_entries.get(key, {})
             if not force and old.get("source_hash") == source_hash and old.get("config_signature") == config_signature:
+                old["source"] = str(source)
+                old_entries[key] = old
                 skipped.append(key)
                 continue
 

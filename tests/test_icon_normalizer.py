@@ -1,3 +1,6 @@
+import io
+import json
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -9,6 +12,7 @@ from xml.etree import ElementTree
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app_icon_patcher
 import icon_normalizer as normalizer
 
 
@@ -265,6 +269,172 @@ class IconNormalizationTests(unittest.TestCase):
         )
         self.assertEqual(selected, custom_icon.resolve())
 
+    def test_custom_icon_is_generated_without_desktop_entry(self) -> None:
+        custom_icon = Path(self.temp_dir.name) / "custom-iina.png"
+        custom_icon.write_bytes(b"custom icon source")
+
+        with (
+            patch.object(normalizer, "desktop_dirs", return_value=[]),
+            patch.object(normalizer, "discover_macos_app_icons", return_value={}),
+        ):
+            icons = normalizer.discover_desktop_icons(
+                {"com.colliderli.iina": custom_icon},
+                {},
+            )
+
+        self.assertEqual(
+            icons["com.colliderli.iina"],
+            custom_icon.resolve(),
+        )
+
+    def test_macos_app_bundle_icon_is_discovered_by_bundle_id(self) -> None:
+        applications_dir = Path(self.temp_dir.name) / "Applications"
+        app_bundle = applications_dir / "IINA.app"
+        resources = app_bundle / "Contents/Resources"
+        resources.mkdir(parents=True)
+        with (app_bundle / "Contents/Info.plist").open("wb") as stream:
+            plistlib.dump(
+                {
+                    "CFBundleIdentifier": "com.colliderli.iina",
+                    "CFBundleIconFile": "iina",
+                },
+                stream,
+            )
+        nested_bundle = app_bundle / "Contents/Frameworks/Helper.app"
+        nested_bundle_contents = nested_bundle / "Contents"
+        nested_bundle_contents.mkdir(parents=True)
+        with (nested_bundle_contents / "Info.plist").open("wb") as stream:
+            plistlib.dump(
+                {
+                    "CFBundleIdentifier": "com.colliderli.iina.helper",
+                    "CFBundleIconFile": "helper",
+                },
+                stream,
+            )
+        icon_path = resources / "iina.icns"
+        Image.new("RGBA", (32, 32), (20, 40, 60, 255)).save(
+            icon_path, format="PNG"
+        )
+
+        icons = normalizer.discover_macos_app_icons(applications_dir)
+
+        self.assertEqual(icons, {"com.colliderli.iina": icon_path.resolve()})
+
+    def test_desktop_discovery_includes_macos_app_icons(self) -> None:
+        source = Path(self.temp_dir.name) / "iina.icns"
+        source.write_bytes(b"app bundle icon")
+        macos_icons = {"com.colliderli.iina": source}
+
+        with (
+            patch.object(normalizer, "desktop_dirs", return_value=[]),
+            patch.object(
+                normalizer,
+                "discover_macos_app_icons",
+                return_value=macos_icons,
+            ),
+        ):
+            icons = normalizer.discover_desktop_icons()
+
+        self.assertEqual(icons["com.colliderli.iina"], source)
+
+    def test_app_icns_is_normalized_idempotently_and_restored(self) -> None:
+        root = Path(self.temp_dir.name)
+        applications_dir = root / "Applications"
+        app_bundle = applications_dir / "IINA.app"
+        resources = app_bundle / "Contents/Resources"
+        resources.mkdir(parents=True)
+        with (app_bundle / "Contents/Info.plist").open("wb") as stream:
+            plistlib.dump(
+                {
+                    "CFBundleIdentifier": "com.colliderli.iina",
+                    "CFBundleName": "IINA",
+                    "CFBundleIconFile": "iina",
+                },
+                stream,
+            )
+
+        source_image = Image.new("RGBA", (256, 256), (30, 90, 180, 255))
+        png_buffer = io.BytesIO()
+        source_image.save(png_buffer, format="PNG")
+        png_data = png_buffer.getvalue()
+        chunk = b"ic08" + (len(png_data) + 8).to_bytes(4, "big") + png_data
+        original_icns = b"icns" + (len(chunk) + 8).to_bytes(4, "big") + chunk
+        target = resources / "iina.icns"
+        target.write_bytes(original_icns)
+        backup_dir = root / "data/cutefish-icons-mask/app-icons"
+
+        with self.assertLogs("cutefish-app-icon-patcher", level="INFO") as logs:
+            app_icon_patcher.apply_patches(
+                applications_dir, backup_dir, self.config
+            )
+        self.assertIn("Log out and back in", "\n".join(logs.output))
+        patched = target.read_bytes()
+        backup = next(backup_dir.glob("*.icns"))
+        self.assertEqual(backup.read_bytes(), original_icns)
+        with Image.open(io.BytesIO(patched)) as normalized:
+            self.assertEqual(normalized.format, "ICNS")
+            self.assertEqual(normalized.size, (1024, 1024))
+            self.assertEqual(normalized.getchannel("A").getpixel((0, 0)), 0)
+
+        with patch.object(normalizer, "expand", return_value=root / "data"):
+            self.assertEqual(
+                normalizer.original_macos_icon_path(target.resolve()),
+                backup,
+            )
+            app_icon_patcher.apply_patches(
+                applications_dir, backup_dir, self.config
+            )
+            self.assertEqual(target.read_bytes(), patched)
+            with self.assertLogs("cutefish-app-icon-patcher", level="INFO") as logs:
+                app_icon_patcher.restore_patches(applications_dir, backup_dir)
+            self.assertIn("Log out and back in", "\n".join(logs.output))
+
+        self.assertEqual(target.read_bytes(), original_icns)
+        self.assertFalse(backup_dir.exists())
+
+    def test_app_icns_compensates_for_cutefish_renderer_scale(self) -> None:
+        source_image = Image.new("RGBA", (256, 256), (30, 90, 180, 255))
+        contents = app_icon_patcher.image_to_icns(source_image, self.config)
+
+        position = 8
+        ic08: Image.Image | None = None
+        while position < len(contents):
+            chunk_type = contents[position : position + 4]
+            chunk_length = int.from_bytes(contents[position + 4 : position + 8], "big")
+            if chunk_type == b"ic08":
+                with Image.open(
+                    io.BytesIO(contents[position + 8 : position + chunk_length])
+                ) as chunk_image:
+                    ic08 = chunk_image.convert("RGBA")
+                break
+            position += chunk_length
+        if ic08 is None:
+            self.fail("Generated ICNS is missing its 256px chunk")
+
+        rendered_size = 128
+        extent = rendered_size * app_icon_patcher.CUTEEFISH_ICNS_SCALE
+        render_scale = ic08.width / extent
+        offset = (extent - rendered_size) * render_scale / 2
+        rendered = ic08.transform(
+            (rendered_size, rendered_size),
+            Image.Transform.AFFINE,
+            (render_scale, 0, offset, 0, render_scale, offset),
+            Image.Resampling.BICUBIC,
+            fillcolor=(0, 0, 0, 0),
+        )
+        expected = normalizer.normalize_image(
+            source_image, rendered_size, self.config
+        )
+        alpha_differences = [
+            abs(
+                rendered.getpixel((x, y))[3]
+                - expected.getpixel((x, y))[3]
+            )
+            for y in range(rendered_size)
+            for x in range(rendered_size)
+        ]
+        self.assertLess(sum(alpha_differences) / len(alpha_differences), 2)
+
     def test_desktop_icon_override_selects_custom_source_and_theme_name(self) -> None:
         root = Path(self.temp_dir.name)
         desktop_dir = root / "applications"
@@ -285,6 +455,24 @@ class IconNormalizationTests(unittest.TestCase):
 
         self.assertEqual(icons["custom-editor"], custom_icon.resolve())
         self.assertEqual(icons["my-editor"], custom_icon.resolve())
+
+    def test_theme_icon_lookup_skips_unreadable_xpm(self) -> None:
+        theme_root = Path(self.temp_dir.name) / "icons/Cutefish"
+        apps_dir = theme_root / "apps/64"
+        apps_dir.mkdir(parents=True)
+        (apps_dir / "broken-icon.xpm").write_text(
+            '/* XPM */\nstatic char *broken[] = {\n"1 1 257 1",\n};\n',
+            encoding="utf-8",
+        )
+        valid_icon = apps_dir / "broken-icon.png"
+        Image.new("RGBA", (64, 64), (20, 40, 60, 255)).save(valid_icon)
+
+        with self.assertNoLogs(normalizer.LOG, level="WARNING"):
+            selected = normalizer.find_theme_icon(
+                theme_root, "broken-icon", (".svg", ".png", ".xpm")
+            )
+
+        self.assertEqual(selected, valid_icon.resolve())
 
     def test_theme_generation_preserves_dated_calendar_svg_slots(self) -> None:
         root = Path(self.temp_dir.name)
@@ -369,6 +557,26 @@ class IconNormalizationTests(unittest.TestCase):
         )
         theme_index = (self.config.output_dir / "index.theme").read_text(encoding="utf-8")
         self.assertNotIn("apps/scalable@dated", theme_index)
+
+    def test_skipped_icon_refreshes_manifest_source_path(self) -> None:
+        root = Path(self.temp_dir.name)
+        first_source = root / "first.png"
+        second_source = root / "second.png"
+        image = Image.new("RGBA", (32, 32), (20, 40, 60, 255))
+        image.save(first_source)
+        image.save(second_source)
+
+        normalizer.write_theme(self.config, {"sample": first_source}, force=True)
+        manifest = normalizer.write_theme(self.config, {"sample": second_source})
+
+        self.assertEqual(manifest["skipped"], ["sample"])
+        stored_manifest = (self.config.output_dir / "generation.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(
+            json.loads(stored_manifest)["icons"]["sample"]["source"],
+            str(second_source),
+        )
 
 
 if __name__ == "__main__":

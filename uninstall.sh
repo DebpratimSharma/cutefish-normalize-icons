@@ -19,6 +19,24 @@ THEME_DIR="${CONFIG_VALUES[1]}"
 STATE_DIR="$HOME/.local/share/cutefish-icons-mask"
 STATE_FILE="$STATE_DIR/previous-icon-theme"
 APPLICATIONS_DIR="$HOME/.local/share/applications"
+APP_ICON_BACKUP_DIR="$HOME/.local/share/cutefish-icons-mask/app-icons"
+APP_ICON_ARGS=(
+    --applications-dir /Applications
+    --backup-dir "$APP_ICON_BACKUP_DIR"
+    --user-home "$HOME"
+)
+
+set +e
+python3 "$SCRIPT_DIR/app_icon_patcher.py" --needs-root-to-restore "${APP_ICON_ARGS[@]}"
+NEEDS_ROOT=$?
+set -e
+if [[ "$NEEDS_ROOT" -eq 0 ]]; then
+    sudo -A python3 "$SCRIPT_DIR/app_icon_patcher.py" --restore "${APP_ICON_ARGS[@]}"
+elif [[ "$NEEDS_ROOT" -eq 1 ]]; then
+    python3 "$SCRIPT_DIR/app_icon_patcher.py" --restore "${APP_ICON_ARGS[@]}"
+else
+    exit "$NEEDS_ROOT"
+fi
 
 previous="Cutefish"
 if [[ -f "$STATE_FILE" ]]; then

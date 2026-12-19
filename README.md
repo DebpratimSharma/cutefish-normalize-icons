@@ -14,7 +14,8 @@ sources for apps that need different artwork.
 - Linux with the Cutefish icon theme installed
 - Python 3.10 or newer
 - Pillow, `rsvg-convert`, `gtk4-update-icon-cache`, and `gsettings`
-- User-local application `.desktop` entries for apps to be discovered
+- User-local application `.desktop` entries and/or top-level macOS `.app`
+  bundles under `/Applications`
 
 On Debian/Ubuntu, install the runtime tools with:
 
@@ -52,7 +53,8 @@ After adding apps or changing icon sources:
 ./update.sh
 ```
 
-To restore the previous theme and any configured user-local desktop entries:
+To restore the previous theme, patched app-bundle icons, and any configured
+user-local desktop entries:
 
 ```bash
 ./uninstall.sh
@@ -60,10 +62,10 @@ To restore the previous theme and any configured user-local desktop entries:
 
 By default, the generated theme is written to
 `~/.local/share/icons/Cutefish-Squircle`; change `output_dir` in `config.json`
-to select another location. System icon files and system-wide desktop entries
-are not changed. The installer can update explicitly configured `.desktop`
-files only in `~/.local/share/applications`, backs up their originals, and
-restores them on uninstall.
+to select another location. Existing system-wide Linux icon themes and
+desktop entries are not changed. The installer can update explicitly
+configured `.desktop` files only in `~/.local/share/applications`, backs up
+their originals, and restores them on uninstall.
 
 ## Custom icon sources
 
@@ -90,6 +92,22 @@ icon ID, configure the user-local desktop entry as well:
   "my-editor.desktop": "my-editor"
 }
 ```
+
+Top-level macOS app bundles in `/Applications` are also discovered
+automatically. Their `Contents/Info.plist` bundle ID and icon filename are
+used to generate theme assets under the bundle ID, and the referenced ICNS is
+normalized in place with compensation for Cutefish's ICNS scaling and clipping,
+so Reef surfaces that read packaged artwork show the same outer mask as theme
+icons. Original ICNS files are backed up under
+`~/.local/share/cutefish-icons-mask/app-icons/` and restored on uninstall when
+the app icon has not changed since normalization. An update may request
+administrator authorization if an app bundle is not writable. Nested helper
+bundles are ignored; app updates can replace their icon, so run `./update.sh`
+again afterward. Cutefish caches bundle icon files in the running session, so
+log out and back in after updating (or restoring) bundle icons to refresh icons
+that were already loaded.
+Configured custom icon sources are likewise generated under their mapping
+keys, even when no matching `.desktop` entry is installed.
 
 Only entries under `~/.local/share/applications` are patched. Their original
 files are backed up under
