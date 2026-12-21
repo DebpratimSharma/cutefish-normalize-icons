@@ -456,6 +456,117 @@ class IconNormalizationTests(unittest.TestCase):
         self.assertEqual(icons["custom-editor"], custom_icon.resolve())
         self.assertEqual(icons["my-editor"], custom_icon.resolve())
 
+    def test_pwa_absolute_icon_is_generated_and_desktop_entry_is_rewritten(self) -> None:
+        root = Path(self.temp_dir.name)
+        data_home = root / "data"
+        desktop_dir = data_home / "applications"
+        (desktop_dir / "browser").mkdir(parents=True)
+        source = data_home / "icons/hicolor/128x128/apps/chrome-pwa-id.png"
+        source.parent.mkdir(parents=True)
+        Image.new("RGBA", (128, 128), (30, 90, 180, 255)).save(source)
+        desktop = desktop_dir / "browser/chrome-pwa-id-Default.desktop"
+        original = (
+            "[Desktop Entry]\nType=Application\nName=Web App\n"
+            f"Icon={source}\nExec=browser --app-id=pwa-id\n"
+        )
+        desktop.write_text(original, encoding="utf-8")
+        backup_dir = root / "backups"
+
+        with patch.object(normalizer, "desktop_dirs", return_value=[desktop_dir]):
+            icons = normalizer.discover_desktop_icons()
+        self.assertEqual(icons["chrome-pwa-id-Default"], source.resolve())
+        normalizer.write_theme(self.config, icons, force=True)
+        self.assertTrue(
+            (self.config.output_dir / "apps/scalable/chrome-pwa-id-Default.svg").is_file()
+        )
+
+        with patch.object(normalizer, "desktop_dirs", return_value=[desktop_dir]):
+            changed = normalizer.patch_user_desktop_entries(
+                {}, data_home=data_home, backup_dir=backup_dir
+            )
+
+        self.assertEqual(changed, 1)
+        self.assertIn("Icon=chrome-pwa-id-Default\n", desktop.read_text(encoding="utf-8"))
+        self.assertEqual(
+            (backup_dir / "browser" / desktop.name).read_text(encoding="utf-8"),
+            original,
+        )
+
+    def test_system_desktop_absolute_icon_gets_reversible_user_override(self) -> None:
+        root = Path(self.temp_dir.name)
+        data_home = root / "data"
+        user_apps = data_home / "applications"
+        user_apps.mkdir(parents=True)
+        system_apps = root / "system-applications"
+        system_apps.mkdir()
+        icon = root / "icons/cute-preview.svg"
+        icon.parent.mkdir()
+        icon.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+            '<rect width="64" height="64" fill="#2878ff"/></svg>',
+            encoding="utf-8",
+        )
+        desktop = system_apps / "cute-preview.desktop"
+        original = (
+            "[Desktop Entry]\nType=Application\nName=Dock Previews\n"
+            f"Icon={icon}\nExec=cute-preview\n"
+        )
+        desktop.write_text(original, encoding="utf-8")
+        backup_dir = root / "desktop-backups"
+
+        with patch.object(
+            normalizer, "desktop_dirs", return_value=[user_apps, system_apps]
+        ):
+            icons = normalizer.discover_desktop_icons()
+            self.assertEqual(icons["cute-preview"], icon.resolve())
+            with patch.object(normalizer.shutil, "which", return_value=None):
+                changed = normalizer.patch_user_desktop_entries(
+                    {}, data_home=data_home, backup_dir=backup_dir
+                )
+                repeated = normalizer.patch_user_desktop_entries(
+                    {}, data_home=data_home, backup_dir=backup_dir
+                )
+
+        override = user_apps / desktop.name
+        self.assertEqual(changed, 1)
+        self.assertEqual(repeated, 0)
+        self.assertIn("Icon=cute-preview\n", override.read_text(encoding="utf-8"))
+        self.assertEqual((backup_dir / desktop.name).read_text(encoding="utf-8"), original)
+        marker = backup_dir / f"{desktop.name}.generated"
+        self.assertEqual(marker.read_text(encoding="ascii"), normalizer.file_hash(override))
+
+    def test_near_full_circle_is_enlarged_to_cover_mask_corners(self) -> None:
+        source = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+        ImageDraw.Draw(source).ellipse((2, 2, 254, 254), fill=(255, 255, 255, 255))
+
+        self.assertTrue(normalizer.is_near_full_circle(source))
+        normalized = normalizer.normalize_image(source, 128, self.config)
+
+        for point in ((12, 12), (115, 12), (12, 115), (115, 115)):
+            self.assertEqual(normalized.getpixel(point)[:3], (255, 255, 255))
+
+    def test_nested_desktop_entries_and_webp_theme_icons_are_discovered(self) -> None:
+        root = Path(self.temp_dir.name)
+        desktop_dir = root / "applications"
+        nested_desktop = desktop_dir / "browser/pwa.desktop"
+        nested_desktop.parent.mkdir(parents=True)
+        nested_desktop.write_text(
+            "[Desktop Entry]\nType=Application\nName=Nested Web App\nIcon=nested-webp\n",
+            encoding="utf-8",
+        )
+        icon_root = root / "icons/hicolor"
+        webp_icon = icon_root / "128x128/apps/nested-webp.webp"
+        webp_icon.parent.mkdir(parents=True)
+        Image.new("RGBA", (128, 128), (30, 90, 180, 255)).save(webp_icon, format="WEBP")
+
+        with (
+            patch.object(normalizer, "desktop_dirs", return_value=[desktop_dir]),
+            patch.object(normalizer, "icon_data_dirs", return_value=[root / "icons"]),
+        ):
+            icons = normalizer.discover_desktop_icons()
+
+        self.assertEqual(icons["browser-pwa"], webp_icon.resolve())
+
     def test_theme_icon_lookup_skips_unreadable_xpm(self) -> None:
         theme_root = Path(self.temp_dir.name) / "icons/Cutefish"
         apps_dir = theme_root / "apps/64"

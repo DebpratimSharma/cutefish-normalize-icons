@@ -63,8 +63,13 @@ By default, the generated theme is written to
 `~/.local/share/icons/Cutefish-Squircle`; change `output_dir` in `config.json`
 to select another location. Existing system-wide Linux icon themes and
 desktop entries are not changed. The installer can update explicitly
-configured `.desktop` files only in `~/.local/share/applications`, backs up
-their originals, and restores them on uninstall.
+configured `.desktop` files and redirects absolute-path icons only in
+the user's applications directory (`$XDG_DATA_HOME/applications`, defaulting
+to `~/.local/share/applications`), backs up their originals, and restores them
+on uninstall. System desktop entries with absolute icon paths get a
+user-local override rather than being edited in place. This allows
+browser-installed PWAs and apps such as Dock Previews to use the generated
+theme.
 
 ## Custom icon sources
 
@@ -127,7 +132,10 @@ logged and normal icon lookup continues.
 Source lookup order is: configured custom artwork, the desktop entry's direct
 icon path where supported, Cutefish, hicolor, Breeze, then pixmaps. Symbolic-only
 artwork is excluded from app lookups; scalable artwork is preferred, and raster
-artwork uses the largest available variant. The Cutefish date-aware Calendar
+artwork (including PNG, WebP, JPEG, BMP, GIF, ICO, and XPM) uses the largest
+available variant. Desktop entries in nested application-menu folders are also
+discovered. Near-full circular artwork is enlarged to cover the squircle tile
+instead of being shrunk like a standalone glyph. The Cutefish date-aware Calendar
 SVG is preserved so its live weekday and date remain visible. Both full-surface
 icons and standalone marks use the same outer squircle tile dimensions.
 The default `tile_inset` is zero, so that shared outer tile uses the full

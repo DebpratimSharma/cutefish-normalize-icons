@@ -18,6 +18,7 @@ mapfile -t CONFIG_VALUES <<< "$CONFIG_VALUES"
 THEME_NAME="${CONFIG_VALUES[0]}"
 THEME_DIR="${CONFIG_VALUES[1]}"
 python3 "$SCRIPT_DIR/icon_normalizer.py" --config "$CONFIG_FILE"
+python3 "$SCRIPT_DIR/icon_normalizer.py" --config "$CONFIG_FILE" --patch-desktop-entries
 APP_ICON_BACKUP_DIR="$HOME/.local/share/cutefish-icons-mask/app-icons"
 mkdir -p "$APP_ICON_BACKUP_DIR"
 APP_ICON_ARGS=(

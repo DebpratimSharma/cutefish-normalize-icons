@@ -15,6 +15,8 @@ import math
 import os
 import plistlib
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,9 +29,22 @@ from PIL import Image, ImageDraw, ImageFilter
 
 
 LOG = logging.getLogger("cutefish-icon-mask")
-RENDERING_VERSION = 9
+RENDERING_VERSION = 10
 GRADIENT_FALLBACK_COLOR = (22, 24, 6)
 NEAR_COLOR_DISTANCE = 64
+ICON_SUFFIXES = (
+    ".svg",
+    ".png",
+    ".xpm",
+    ".webp",
+    ".jpg",
+    ".jpeg",
+    ".bmp",
+    ".gif",
+    ".ico",
+    ".tif",
+    ".tiff",
+)
 
 
 def is_kdeconnect_icon(name: str) -> bool:
@@ -246,7 +261,7 @@ def discover_desktop_icons(
     custom_icons = custom_icons or {}
     desktop_icon_overrides = desktop_icon_overrides or {}
     for desktop_dir in desktop_dirs():
-        for path in sorted(desktop_dir.glob("*.desktop")):
+        for path in sorted(desktop_dir.rglob("*.desktop")):
             parser = configparser.ConfigParser(interpolation=None)
             parser.optionxform = str
             try:
@@ -255,7 +270,10 @@ def discover_desktop_icons(
                 section = parser["Desktop Entry"]
                 if section.get("Type", "Application").strip() != "Application":
                     continue
-                if section.get("NoDisplay", "false").lower() in ("true", "1", "yes"):
+                if any(
+                    section.get(key, "false").lower() in ("true", "1", "yes")
+                    for key in ("NoDisplay", "Hidden")
+                ):
                     continue
                 icon = section.get("Icon", "").strip()
                 if not icon:
@@ -265,13 +283,13 @@ def discover_desktop_icons(
                 resolved = custom_source or resolve_icon(icon, custom_icons)
                 backup_paths = [
                     expand("~/.local/share/cutefish-icons-mask/desktop-backups")
-                    / path.name,
+                    / path.relative_to(desktop_dir),
                 ]
                 backup_path = next(
                     (candidate for candidate in backup_paths if candidate.is_file()),
                     backup_paths[0],
                 )
-                if path.name in desktop_icon_overrides and backup_path.is_file():
+                if backup_path.is_file():
                     backup_parser = configparser.ConfigParser(interpolation=None)
                     backup_parser.optionxform = str
                     with backup_path.open("r", encoding="utf-8", errors="replace") as stream:
@@ -287,6 +305,8 @@ def discover_desktop_icons(
                 if resolved:
                     icons.setdefault(output_icon, resolved)
                     icons.setdefault(path.stem, resolved)
+                    desktop_id = path.relative_to(desktop_dir).with_suffix("").as_posix()
+                    icons.setdefault(desktop_id.replace("/", "-"), resolved)
                     if dated_icon_for_source(resolved) is not None:
                         icons.setdefault(resolved.stem, resolved)
             except (configparser.Error, KeyError, OSError) as exc:
@@ -468,7 +488,7 @@ def resolve_icon(
             return resolved
 
     name = icon.rsplit("/", 1)[-1]
-    suffixes = (".svg", ".png", ".xpm")
+    suffixes = ICON_SUFFIXES
     aliases = {
         "accessories-calculator": ("calc",),
         "office-calendar": ("calendar",),
@@ -511,6 +531,118 @@ def resolve_icon(
                 if match.is_file():
                     return match.resolve()
     return None
+
+
+def patch_user_desktop_entries(
+    desktop_icon_overrides: dict[str, str],
+    data_home: Path | None = None,
+    backup_dir: Path | None = None,
+) -> int:
+    for filename, icon_name in desktop_icon_overrides.items():
+        if Path(filename).name != filename or not re.fullmatch(
+            r"[A-Za-z0-9._-]+", icon_name
+        ):
+            raise ValueError(
+                f"Invalid desktop icon override: {filename!r} -> {icon_name!r}"
+            )
+
+    data_home = (
+        Path(data_home).resolve()
+        if data_home is not None
+        else expand(os.environ.get("XDG_DATA_HOME", "~/.local/share"))
+    )
+    applications_dir = data_home / "applications"
+    backup_dir = backup_dir or expand("~/.local/share/cutefish-icons-mask/desktop-backups")
+    if not applications_dir.is_dir():
+        applications_dir.mkdir(parents=True, exist_ok=True)
+
+    changed = 0
+    desktop_sources = [
+        (desktop_dir, path)
+        for desktop_dir in desktop_dirs()
+        for path in sorted(desktop_dir.rglob("*.desktop"))
+    ]
+    for desktop_dir, path in desktop_sources:
+        relative = path.relative_to(desktop_dir)
+        is_user_entry = desktop_dir == applications_dir
+        target = applications_dir / relative
+        if not is_user_entry and target.exists():
+            continue
+
+        configured_icon = desktop_icon_overrides.get(path.name) if is_user_entry else None
+        contents = path.read_text(encoding="utf-8")
+        entry = re.search(
+            r"(?ms)^\[Desktop Entry\]\s*\n(.*?)(?=^\[|\Z)",
+            contents,
+        )
+        if entry is None:
+            if is_user_entry and configured_icon is not None:
+                raise ValueError(f"No [Desktop Entry] section found in {path}")
+            continue
+        section = entry.group(1)
+        entry_type = re.search(r"(?m)^Type=(.*)$", section)
+        if entry_type is not None and entry_type.group(1).strip() != "Application":
+            continue
+        if any(
+            re.search(rf"(?m)^{key}=(true|1|yes)\s*$", section, re.IGNORECASE)
+            for key in ("NoDisplay", "Hidden")
+        ):
+            continue
+        icon = re.search(r"(?m)^Icon=(.*)$", section)
+        if icon is None:
+            if is_user_entry and configured_icon is not None:
+                raise ValueError(f"No Icon entry found in [Desktop Entry] of {path}")
+            continue
+
+        current_icon = icon.group(1).strip()
+        if configured_icon is not None:
+            target_icon = configured_icon
+        elif Path(current_icon).is_absolute() and Path(current_icon).is_file():
+            target_icon = path.stem
+        else:
+            continue
+        if current_icon == target_icon:
+            continue
+
+        backup = backup_dir / relative
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        updated_entry = re.sub(
+            r"(?m)^Icon=.*$",
+            f"Icon={target_icon}",
+            section,
+            count=1,
+        )
+        updated = contents[: entry.start(1)] + updated_entry + contents[entry.end(1) :]
+        if not is_user_entry:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            marker = backup.with_name(backup.name + ".generated")
+            marker.write_text(
+                hashlib.sha256(updated.encode("utf-8")).hexdigest(),
+                encoding="ascii",
+            )
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=target.parent, delete=False
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(updated)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        changed += 1
+
+    if changed and shutil.which("update-desktop-database"):
+        subprocess.run(["update-desktop-database", str(applications_dir)], check=True)
+    if changed:
+        LOG.info("Updated %d user-local desktop icon references", changed)
+    return changed
 
 
 def load_svg(path: Path, resolution: int) -> Image.Image:
@@ -582,12 +714,46 @@ def edge_pixels(image: Image.Image) -> tuple[list[tuple[int, int, int]], list[li
     return colors, distances
 
 
-def has_full_surface(image: Image.Image) -> bool:
-    _, distances = edge_pixels(image)
+def has_full_surface(
+    image: Image.Image,
+    distances: list[list[float]] | None = None,
+) -> bool:
+    if distances is None:
+        _, distances = edge_pixels(image)
     if len(distances) != 4 or any(len(side) < 18 for side in distances):
         return False
     # A full app tile reaches close to all four sides; standalone marks do not.
     return all(sum(side) / len(side) <= 0.11 for side in distances)
+
+
+def is_near_full_circle(
+    image: Image.Image,
+    distances: list[list[float]] | None = None,
+) -> bool:
+    left, top, right, bottom = alpha_bbox(image)
+    width = right - left
+    height = bottom - top
+    if min(width / image.width, height / image.height) < 0.78:
+        return False
+    if abs(width - height) / max(width, height) > 0.12:
+        return False
+    if (
+        abs((left + right) / 2 - image.width / 2) / image.width > 0.08
+        or abs((top + bottom) / 2 - image.height / 2) / image.height > 0.08
+    ):
+        return False
+
+    if distances is None:
+        _, distances = edge_pixels(image)
+    if len(distances) != 4 or any(len(side) < 22 for side in distances):
+        return False
+    spreads = [max(side) - min(side) for side in distances]
+    means = [sum(side) / len(side) for side in distances]
+    return (
+        all(spread >= 0.05 for spread in spreads)
+        and all(mean <= 0.16 for mean in means)
+        and max(means) - min(means) <= 0.06
+    )
 
 
 def sampled_icon_colors(
@@ -719,13 +885,18 @@ def superellipse_mask(size: int, exponent: float, scale: int = 8) -> Image.Image
 def normalize_layers(
     image: Image.Image, size: int, config: Config
 ) -> tuple[Image.Image, Image.Image, Image.Image, int]:
-    full_surface = has_full_surface(image)
+    _, edge_distances = edge_pixels(image)
+    full_surface = has_full_surface(image, edge_distances)
+    near_full_circle = is_near_full_circle(image, edge_distances)
     artwork = image.crop(opaque_bbox(image) if full_surface else alpha_bbox(image))
 
     inset = max(0, int(round(size * config.tile_inset)))
     tile_size = max(1, size - 2 * inset)
     padding = int(round(tile_size * config.internal_padding))
-    scale_factor = config.full_bleed_scale if full_surface else config.glyph_scale
+    if near_full_circle:
+        scale_factor = config.full_bleed_scale * math.sqrt(2)
+    else:
+        scale_factor = config.full_bleed_scale if full_surface else config.glyph_scale
     available = max(1, int(round((tile_size - 2 * padding) * scale_factor)))
     scale = min(available / artwork.width, available / artwork.height)
     new_width = max(1, int(round(artwork.width * scale)))
@@ -733,7 +904,7 @@ def normalize_layers(
     artwork = artwork.resize((new_width, new_height), Image.Resampling.LANCZOS)
 
     tile = background_layer(image, tile_size, config.background)
-    if full_surface:
+    if full_surface or near_full_circle:
         left = (tile_size - new_width) // 2
         top = (tile_size - new_height) // 2
     else:
@@ -1079,10 +1250,19 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument("--preview", action="store_true", help="Generate a before-and-after preview only")
     parser.add_argument("--force", action="store_true", help="Regenerate unchanged icons")
     parser.add_argument("--validate", action="store_true", help="Validate the generated theme")
+    parser.add_argument(
+        "--patch-desktop-entries",
+        action="store_true",
+        help="Apply configured and absolute-path icon overrides to user desktop entries",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     config = Config.load(args.config)
+    if args.patch_desktop_entries:
+        patch_user_desktop_entries(config.desktop_icon_overrides)
+        return 0
+
     icons = discover_desktop_icons(
         config.custom_icons,
         config.desktop_icon_overrides,
